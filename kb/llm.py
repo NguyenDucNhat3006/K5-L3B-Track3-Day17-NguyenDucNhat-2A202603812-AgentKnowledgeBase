@@ -23,6 +23,7 @@ import time
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Callable, Iterator
+from urllib.parse import urlsplit
 
 from . import config
 
@@ -117,7 +118,7 @@ def _load_cache() -> dict[str, dict]:
     if _cache is None:
         _cache = {}
         if _CACHE_FILE.exists():
-            for line in _CACHE_FILE.read_text().splitlines():
+            for line in _CACHE_FILE.read_text(encoding="utf-8").splitlines():
                 try:
                     row = json.loads(line)
                     _cache[row["key"]] = row
@@ -168,16 +169,32 @@ def _bedrock(model: str, system: str, prompt: str, max_tokens: int) -> tuple[str
     return text, resp["usage"]["inputTokens"], resp["usage"]["outputTokens"]
 
 
+def _openrouter_effort() -> str:
+    host = urlsplit(os.getenv("OPENAI_BASE_URL", "")).hostname
+    if host in {"openrouter.ai", "eu.openrouter.ai"}:
+        return os.getenv("OPENROUTER_REASONING_EFFORT", "").strip().lower()
+    return ""
+
+
 def _openai(model: str, system: str, prompt: str, max_tokens: int) -> tuple[str, int, int]:
     from openai import OpenAI
 
     client = OpenAI(base_url=os.getenv("OPENAI_BASE_URL") or None)
-    resp = client.chat.completions.create(
-        # Newer OpenAI models take max_completion_tokens and reject a custom temperature.
-        model=model, max_completion_tokens=max_tokens,
-        messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}])
-    u = resp.usage
-    return resp.choices[0].message.content or "", u.prompt_tokens, u.completion_tokens
+    effort = _openrouter_effort()
+    extra = {"extra_body": {"reasoning": {"effort": effort}}} if effort else {}
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
+    input_tokens = output_tokens = 0
+    budgets = (max_tokens, max_tokens * 2) if effort else (max_tokens,)
+    for budget in budgets:
+        resp = client.chat.completions.create(
+            model=model, max_completion_tokens=budget, messages=messages, **extra)
+        input_tokens += resp.usage.prompt_tokens
+        output_tokens += resp.usage.completion_tokens
+        choice = resp.choices[0]
+        content = choice.message.content or ""
+        if not effort or (content.strip() and choice.finish_reason != "length"):
+            return content, input_tokens, output_tokens
+    raise RuntimeError(f"OpenRouter response empty or truncated at {budgets[-1]} completion tokens")
 
 
 def _claude_cli(model: str, system: str, prompt: str, max_tokens: int) -> tuple[str, int, int]:
@@ -231,7 +248,10 @@ def chat(prompt: str, system: str = "You are a helpful assistant.", tier: str = 
     """Single-turn completion. `tier` is 'strong' or 'fast' (see .env)."""
     provider = os.getenv("LLM_PROVIDER", config.LLM_PROVIDER).lower()
     model = config.MODEL_STRONG if tier == "strong" else config.MODEL_FAST
-    key = _cache_key(f"{provider}:{model}", system, prompt, max_tokens)
+    cache_model = f"{provider}:{model}"
+    if provider == "openai" and (effort := _openrouter_effort()):
+        cache_model += f"|openrouter_reasoning={effort}"
+    key = _cache_key(cache_model, system, prompt, max_tokens)
     cache = _load_cache()
     use_cache = use_cache and os.getenv("LLM_NO_CACHE", "") != "1"
     u = usage()
@@ -269,7 +289,7 @@ def chat(prompt: str, system: str = "You are a helpful assistant.", tier: str = 
         row = {"key": key, "text": text, "in": tin, "out": tout, "sec": round(sec, 2)}
         with _lock:
             cache[key] = row
-            with _CACHE_FILE.open("a") as f:
+            with _CACHE_FILE.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
     return text
 

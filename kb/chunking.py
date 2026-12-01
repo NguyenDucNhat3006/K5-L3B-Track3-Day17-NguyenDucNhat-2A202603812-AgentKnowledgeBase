@@ -46,7 +46,57 @@ def heading_chunks(page: dict, max_chars: int = 2000) -> list[dict]:
       * Chunk text = breadcrumb + "\\n\\n" + body. Use _chunk() to build the dict.
     """
     # Part 2 — TODO: walk the lines, track the heading path, flush a chunk per section
-    raise NotImplementedError("TODO(Part 2): walk the lines, track the heading path, flush a chunk per section")
+    chunks = []
+    path = []
+    blocks = []
+    lines = []
+    in_code = False
+
+    def finish_block():
+        block = "\n".join(lines).strip("\n")
+        if block.strip():
+            blocks.append(block)
+        lines.clear()
+
+    def finish_section():
+        finish_block()
+        breadcrumb = " > ".join([page["title"], *(title for _, title in path)])
+        piece = ""
+        for block in blocks:
+            combined = f"{piece}\n\n{block}" if piece else block
+            if piece and len(combined) > max_chars:
+                chunks.append(_chunk(page, len(chunks), breadcrumb, f"{breadcrumb}\n\n{piece}"))
+                piece = block
+            else:
+                piece = combined
+        if piece:
+            chunks.append(_chunk(page, len(chunks), breadcrumb, f"{breadcrumb}\n\n{piece}"))
+        blocks.clear()
+
+    for line in page["markdown"].splitlines():
+        if _FENCE.match(line.lstrip()):
+            if not in_code:
+                finish_block()
+            lines.append(line)
+            if in_code:
+                finish_block()
+            in_code = not in_code
+            continue
+        heading = None if in_code else _HEADING.match(line)
+        if heading:
+            finish_section()
+            level = len(heading[1])
+            while path and path[-1][0] >= level:
+                path.pop()
+            if level > 1:
+                path.append((level, heading[2].strip()))
+        elif not in_code and not line.strip():
+            finish_block()
+        else:
+            lines.append(line)
+    finish_section()
+    return chunks
+    # raise NotImplementedError("TODO(Part 2): walk the lines, track the heading path, flush a chunk per section")
 
 
 def _chunk(page: dict, i: int, breadcrumb: str, text: str) -> dict:

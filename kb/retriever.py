@@ -64,7 +64,21 @@ class BM25:
         Tokens missing from the vocabulary contribute 0.
         """
         # Part 2 — TODO: implement the BM25 formula above
-        raise NotImplementedError("TODO(Part 2): implement the BM25 formula above")
+        if not self.avgdl:
+            return [0.0] * len(self.docs)
+
+        terms = [term for term in dict.fromkeys(query) if term in self.idf]
+        result = []
+        for counts, length in zip(self.tf, self.len):
+            norm = self.k1 * (1 - self.b + self.b * length / self.avgdl)
+            score = 0.0
+            for term in terms:
+                frequency = counts.get(term, 0)
+                if frequency:
+                    score += self.idf[term] * frequency * (self.k1 + 1) / (frequency + norm)
+            result.append(score)
+        return result
+        # raise NotImplementedError("TODO(Part 2): implement the BM25 formula above")
 
     def top(self, query: list[str], k: int) -> list[tuple[int, float]]:
         s = self.scores(query)
@@ -78,7 +92,12 @@ def rrf(rankings: list[list[int]], k: int = 60) -> list[tuple[int, float]]:
     Returns [(id, fused_score)] sorted by score, highest first. Rank starts at 1.
     """
     # Part 2 — TODO: sum 1/(k+rank) over the lists
-    raise NotImplementedError("TODO(Part 2): sum 1/(k+rank) over the lists")
+    fused = Counter()
+    for ranking in rankings:
+        for rank, doc_id in enumerate(ranking, start=1):
+            fused[doc_id] += 1 / (k + rank)
+    return fused.most_common()
+    # raise NotImplementedError("TODO(Part 2): sum 1/(k+rank) over the lists")
 
 
 # ------------------------------------------------------------------ embeddings (optional)
